@@ -7,6 +7,42 @@ This workspace contains notes and scripts for reading assets from:
 Do not write into the game install. The scripts default to writing under this
 workspace only.
 
+## Quick Start (Maps, Characters, Inventory & Playable Demo)
+
+```powershell
+# 1. Build complete game asset inventory (reports/game_inventory.md + .json)
+python .\scripts\inventory_game.py
+
+# 2. Extract curated iconic heroes + real UI, expressive portraits & English dialogues
+python .\scripts\extract_character.py --curated
+python .\scripts\extract_ui_and_dialogue.py
+# Or extract any of the 564 units:
+python .\scripts\extract_character.py --list --category hero
+python .\scripts\extract_character.py --slug hknightspaladinfset01
+
+# 3. Extract a battle map (e.g. Elaman Sunlit Bazaar)
+python .\level_probe\extract_battle_grid.py --bundle battle/map/stage_alm-os-da00201.unity3d
+python .\level_probe\dump_scene_layout.py --bundle battle/map/stage_alm-os-da00201.unity3d
+python .\level_probe\export_grid_json.py --map stage_alm-os-da00201
+python .\level_probe\export_mesh_json.py --map stage_alm-os-da00201
+python .\level_probe\export_level_index.py
+
+# 4. Launch the local web server
+python .\server.py
+```
+
+Then open in your browser:
+- **Convallaria Town RPG (Walk & Talk to NPCs)**: `http://localhost:5173/town/` (walk around town, talk to Maitha, Faycal, Rawiyah, Beryl, Inanna, Gloria & the Mysterious Cat with real `localization/en.unity3d` dialogue lines, branching choices, real expressive portraits, and real parchment UI frames!)
+- **Playable Character-on-Map Sandbox Demo**: `http://localhost:5173/demo/` (WASD/Arrows walk, Click tile to pathfind, Space jump, F attack, G skill, C emote, 1-9 switch heroes, Right-drag orbit)
+- **Character & Animation Viewer**: `http://localhost:5173/web_character_viewer/` (all 564 units with on-demand extraction, 4-direction isometric compass, weapon overlays, timeline scrubber, decoded sprite sheet preview)
+- **Battle Map Viewer**: `http://localhost:5173/web_level_viewer/` (all 543 battle maps with on-demand extraction, URP cutout/water/sprite rendering)
+
+Verify everything end-to-end in headless Chromium:
+
+```powershell
+node .\tests\browser_smoke.mjs
+```
+
 ## Observed layout
 
 - `assets\` is the main payload directory.

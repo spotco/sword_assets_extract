@@ -20,6 +20,20 @@ ASSET_DEP_BUNDLE = ASSETS_ROOT / "asset_dep.unity3d"
 TEXTURE_DEBUG_LOG = Path("temp/mesh_texture_debug.log")
 
 MAIN_TEX_SLOTS = {"_MainTex", "_BaseMap", "_AlbedoMap", "_DiffuseMap"}
+SKIP_MATERIAL_NAMES = {"shadowonly", "empty"}
+MATERIAL_FLOAT_KEYS = {
+    "_Surface",
+    "_Blend",
+    "_AlphaClip",
+    "_Cutoff",
+    "_SrcBlend",
+    "_DstBlend",
+    "_ZWrite",
+    "_Cull",
+    "_UseDistort",
+    "_UseWavingGrass",
+    "_RescaleDistort",
+}
 
 ObjectKey = tuple[int, int]
 Vec3 = tuple[float, float, float]
@@ -156,6 +170,7 @@ def build_materials_payload(
     objects: dict[ObjectKey, Any],
     types: dict[ObjectKey, str],
     out_dir: Path,
+    sprite_materials: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     mat_by_path_id: dict[str, tuple[ObjectKey, Any]] = {}
     for key, data in objects.items():
@@ -171,12 +186,24 @@ def build_materials_payload(
     skipped_textures = 0
     materials = []
 
-    for mat_id in sorted(referenced_ids):
-        entry = mat_by_path_id.get(mat_id)
-        if entry is None:
-            continue
-        _mat_key, mat_data = entry
+    def export_texture_pptr(tex_pptr: Any) -> dict[str, Any] | None:
+        nonlocal skipped_textures
+        if tex_pptr is None or getattr(tex_pptr, "m_PathID", 0) == 0:
+            return None
+        tex_id = str(tex_pptr.m_PathID)
+        if tex_id not in exported_textures:
+            try:
+                tex_data = tex_pptr.read()
+                record = save_texture_png(tex_id, tex_data, textures_dir)
+                if record:
+                    exported_textures[tex_id] = record
+                else:
+                    skipped_textures += 1
+            except Exception:
+                skipped_textures += 1
+        return exported_textures.get(tex_id)
 
+    def extract_material_props(mat_data: Any) -> tuple[str, int, str, dict[str, float], dict[str, list[float]], dict[str, Any], dict[str, Any] | None]:
         shader_ref = getattr(mat_data, "m_Shader", None)
         shader_name = ""
         if shader_ref is not None:
@@ -186,9 +213,17 @@ def build_materials_payload(
             except Exception:
                 pass
 
+        render_queue = int(getattr(mat_data, "m_CustomRenderQueue", -1) or -1)
+        keywords_raw = getattr(mat_data, "m_ShaderKeywords", "") or ""
+        if isinstance(keywords_raw, (list, tuple)):
+            keywords = " ".join(str(k) for k in keywords_raw)
+        else:
+            keywords = str(keywords_raw)
+
         saved = getattr(mat_data, "m_SavedProperties", None)
         tex_envs = getattr(saved, "m_TexEnvs", []) if saved else []
         colors_raw = getattr(saved, "m_Colors", []) if saved else []
+        floats_raw = getattr(saved, "m_Floats", []) if saved else []
 
         main_texture: dict[str, Any] | None = None
         all_textures: dict[str, Any] = {}
@@ -197,24 +232,22 @@ def build_materials_payload(
                 continue
             slot, tex_env = item
             tex_pptr = getattr(tex_env, "m_Texture", None)
-            if tex_pptr is None or getattr(tex_pptr, "m_PathID", 0) == 0:
-                continue
-            tex_id = str(tex_pptr.m_PathID)
-            if tex_id not in exported_textures:
-                try:
-                    tex_data = tex_pptr.read()
-                    record = save_texture_png(tex_id, tex_data, textures_dir)
-                    if record:
-                        exported_textures[tex_id] = record
-                    else:
-                        skipped_textures += 1
-                except Exception:
-                    skipped_textures += 1
-            tex_record = exported_textures.get(tex_id)
+            tex_record = export_texture_pptr(tex_pptr)
             if tex_record:
-                all_textures[str(slot)] = tex_record
+                sc = getattr(tex_env, "m_Scale", None)
+                of = getattr(tex_env, "m_Offset", None)
+                slot_record = dict(tex_record)
+                if sc is not None and all(hasattr(sc, a) for a in ("x", "y")):
+                    sx, sy = round(float(sc.x), 5), round(float(sc.y), 5)
+                    if (sx, sy) != (1.0, 1.0):
+                        slot_record["scale"] = [sx, sy]
+                if of is not None and all(hasattr(of, a) for a in ("x", "y")):
+                    ox, oy = round(float(of.x), 5), round(float(of.y), 5)
+                    if (ox, oy) != (0.0, 0.0):
+                        slot_record["offset"] = [ox, oy]
+                all_textures[str(slot)] = slot_record
                 if str(slot) in MAIN_TEX_SLOTS and main_texture is None:
-                    main_texture = tex_record
+                    main_texture = slot_record
 
         colors: dict[str, list[float]] = {}
         for item in colors_raw:
@@ -228,17 +261,70 @@ def build_materials_payload(
                         round(float(color.a), 4),
                     ]
 
+        floats: dict[str, float] = {}
+        for item in floats_raw:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                slot, val = item
+                if str(slot) in MATERIAL_FLOAT_KEYS:
+                    floats[str(slot)] = round(float(val), 4)
+
+        return shader_name, render_queue, keywords, floats, colors, all_textures, main_texture
+
+    for mat_id in sorted(referenced_ids):
+        if sprite_materials and mat_id in sprite_materials:
+            spec = sprite_materials[mat_id]
+            base_mat = mat_by_path_id.get(spec.get("baseMaterialId", ""))
+            shader_name = ""
+            render_queue = 2450
+            keywords = "_ALPHATEST_ON"
+            floats: dict[str, float] = {"_Surface": 0.0, "_AlphaClip": 1.0, "_Cutoff": 0.5, "_ZWrite": 1.0}
+            colors: dict[str, list[float]] = {}
+            all_textures: dict[str, Any] = {}
+            if base_mat is not None:
+                shader_name, render_queue, keywords, floats, colors, all_textures, _ = extract_material_props(base_mat[1])
+                if "_AlphaClip" not in floats and "_ALPHATEST_ON" not in keywords:
+                    floats["_AlphaClip"] = 1.0
+                    floats.setdefault("_Cutoff", 0.5)
+            sprite_tex = export_texture_pptr(spec.get("texturePptr"))
+            if sprite_tex:
+                all_textures["_MainTex"] = sprite_tex
+            if spec.get("rendererColor"):
+                rc = spec["rendererColor"]
+                base_c = colors.get("_Color") or colors.get("_BaseColor") or [1.0, 1.0, 1.0, 1.0]
+                colors["_Color"] = [round(base_c[i] * rc[i], 4) for i in range(4)]
+            materials.append({
+                "id": mat_id,
+                "name": spec.get("name", mat_id),
+                "shader": shader_name,
+                "renderQueue": render_queue,
+                "keywords": keywords,
+                "floats": floats,
+                "mainTexture": sprite_tex,
+                "textures": all_textures,
+                "colors": colors,
+                "isSprite": True,
+            })
+            continue
+
+        entry = mat_by_path_id.get(mat_id)
+        if entry is None:
+            continue
+        _mat_key, mat_data = entry
+        shader_name, render_queue, keywords, floats, colors, all_textures, main_texture = extract_material_props(mat_data)
         materials.append({
             "id": mat_id,
             "name": object_name(mat_data),
             "shader": shader_name,
+            "renderQueue": render_queue,
+            "keywords": keywords,
+            "floats": floats,
             "mainTexture": main_texture,
             "textures": all_textures,
             "colors": colors,
         })
 
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "mapName": map_name,
         "stats": {
             "materialCount": len(materials),
@@ -287,6 +373,7 @@ def build_indexes(env: Any, objects: dict[ObjectKey, Any]):
     transform_by_go = {}
     mesh_filters = {}
     mesh_renderers_by_go = {}
+    sprite_renderers_by_go = {}
 
     for key, data in objects.items():
         type_name = types.get(key)
@@ -305,8 +392,179 @@ def build_indexes(env: Any, objects: dict[ObjectKey, Any]):
             go_key = ref_key(getattr(data, "m_GameObject", None))
             if go_key:
                 mesh_renderers_by_go[go_key] = (key, data)
+        elif type_name == "SpriteRenderer":
+            go_key = ref_key(getattr(data, "m_GameObject", None))
+            if go_key:
+                sprite_renderers_by_go[go_key] = (key, data)
 
-    return game_objects, transforms, transform_by_go, mesh_filters, mesh_renderers_by_go
+    return game_objects, transforms, transform_by_go, mesh_filters, mesh_renderers_by_go, sprite_renderers_by_go
+
+
+def is_active_in_hierarchy(
+    go_key: ObjectKey,
+    game_objects: dict[ObjectKey, Any],
+    transforms: dict[ObjectKey, Any],
+    transform_by_go: dict[ObjectKey, ObjectKey],
+) -> bool:
+    go = game_objects.get(go_key)
+    if go is not None and not getattr(go, "m_IsActive", True):
+        return False
+    transform_key = transform_by_go.get(go_key)
+    seen = set()
+    while transform_key and transform_key not in seen:
+        seen.add(transform_key)
+        transform = transforms.get(transform_key)
+        if transform is None:
+            break
+        current_go_key = ref_key(getattr(transform, "m_GameObject", None))
+        if current_go_key:
+            current_go = game_objects.get(current_go_key)
+            if current_go is not None and not getattr(current_go, "m_IsActive", True):
+                return False
+        transform_key = ref_key(getattr(transform, "m_Father", None))
+    return True
+
+
+def is_hidden_helper_renderer(renderer: Any) -> str | None:
+    if renderer is None:
+        return None
+    if not getattr(renderer, "m_Enabled", True):
+        return "disabled_renderer"
+    # Unity ShadowCastingMode: 0=Off, 1=On, 2=TwoSided, 3=ShadowsOnly
+    if int(getattr(renderer, "m_CastShadows", 0) or 0) == 3:
+        return "shadows_only"
+    mat_refs = getattr(renderer, "m_Materials", []) or []
+    if mat_refs:
+        all_skip = True
+        for mref in mat_refs:
+            try:
+                mname = object_name(mref.read()).strip().lower()
+            except Exception:
+                mname = ""
+            if mname not in SKIP_MATERIAL_NAMES:
+                all_skip = False
+                break
+        if all_skip:
+            return "helper_material"
+    return None
+
+
+def export_sprite_instance(
+    go_key: ObjectKey,
+    sr_key: ObjectKey,
+    sr: Any,
+    game_objects: dict[ObjectKey, Any],
+    transforms: dict[ObjectKey, Any],
+    transform_by_go: dict[ObjectKey, ObjectKey],
+    export_frame: dict[str, Vec3] | None,
+    sprite_materials: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    sprite_ref = getattr(sr, "m_Sprite", None)
+    if sprite_ref is None or getattr(sprite_ref, "m_PathID", 0) == 0:
+        raise ValueError("SpriteRenderer has no sprite")
+    sprite = sprite_ref.read()
+    rd = getattr(sprite, "m_RD", None)
+    tex_pptr = getattr(rd, "texture", None) if rd else None
+    if tex_pptr is None or getattr(tex_pptr, "m_PathID", 0) == 0:
+        raise ValueError("Sprite has no texture")
+    tex = tex_pptr.read()
+    tex_w = float(getattr(tex, "m_Width", 0) or 0)
+    tex_h = float(getattr(tex, "m_Height", 0) or 0)
+    if tex_w <= 0 or tex_h <= 0:
+        raise ValueError("Sprite texture has invalid dimensions")
+
+    rect = getattr(sprite, "m_Rect", None)
+    ppu = float(getattr(sprite, "m_PixelsToUnits", 100.0) or 100.0)
+    pivot = getattr(sprite, "m_Pivot", None)
+    rx = float(getattr(rect, "x", 0.0) or 0.0)
+    ry = float(getattr(rect, "y", 0.0) or 0.0)
+    rw = float(getattr(rect, "width", tex_w) or tex_w)
+    rh = float(getattr(rect, "height", tex_h) or tex_h)
+    px = float(getattr(pivot, "x", 0.5) if pivot is not None else 0.5)
+    py = float(getattr(pivot, "y", 0.5) if pivot is not None else 0.5)
+
+    x0 = -px * rw / ppu
+    x1 = (1.0 - px) * rw / ppu
+    y0 = -py * rh / ppu
+    y1 = (1.0 - py) * rh / ppu
+
+    u0 = rx / tex_w
+    u1 = (rx + rw) / tex_w
+    v0 = ry / tex_h
+    v1 = (ry + rh) / tex_h
+    if getattr(sr, "m_FlipX", False):
+        u0, u1 = u1, u0
+    if getattr(sr, "m_FlipY", False):
+        v0, v1 = v1, v0
+
+    matrix = world_matrix(go_key, transforms, transform_by_go)
+    local_corners = [
+        (x0, y0, 0.0),
+        (x1, y0, 0.0),
+        (x1, y1, 0.0),
+        (x0, y1, 0.0),
+    ]
+    corner_uvs = [
+        (u0, v0),
+        (u1, v0),
+        (u1, v1),
+        (u0, v1),
+    ]
+    vertices: list[float] = []
+    uvs: list[float] = []
+    for pt, (u, v) in zip(local_corners, corner_uvs):
+        wpt = transform_point(matrix, pt)
+        if export_frame is not None:
+            wpt = transform_vec3(wpt, export_frame)
+        vertices.extend(round_vec3(wpt))
+        uvs.extend([round(u, 5), round(v, 5)])
+
+    mat_refs = getattr(sr, "m_Materials", []) or []
+    base_mat_id = str(pptr_id(mat_refs[0])) if mat_refs and pptr_id(mat_refs[0]) is not None else ""
+    sr_color = getattr(sr, "m_Color", None)
+    renderer_color = None
+    if sr_color is not None and all(hasattr(sr_color, a) for a in ("r", "g", "b", "a")):
+        rc = [round(float(sr_color.r), 4), round(float(sr_color.g), 4), round(float(sr_color.b), 4), round(float(sr_color.a), 4)]
+        if rc != [1.0, 1.0, 1.0, 1.0]:
+            renderer_color = rc
+
+    color_tag = "" if renderer_color is None else "_" + "_".join(f"{c:.2f}" for c in renderer_color)
+    synth_mat_id = f"sprite_{base_mat_id or 'default'}_{tex_pptr.m_PathID}{color_tag}"
+    if synth_mat_id not in sprite_materials:
+        sprite_materials[synth_mat_id] = {
+            "name": f"{object_name(sprite)} ({object_name(tex)})",
+            "baseMaterialId": base_mat_id,
+            "texturePptr": tex_pptr,
+            "rendererColor": renderer_color,
+        }
+
+    go = game_objects.get(go_key)
+    return {
+        "id": str(go_key[1]),
+        "name": object_name(go),
+        "path": transform_path(go_key, game_objects, transforms, transform_by_go),
+        "layer": getattr(go, "m_Layer", ""),
+        "meshFilterId": str(sr_key[1]),
+        "meshId": str(sprite_ref.m_PathID),
+        "meshName": f"Sprite:{object_name(sprite)}",
+        "rendererType": "SpriteRenderer",
+        "coordinateSpace": "camera_aligned_from_sprite_world" if export_frame is not None else "sprite_world",
+        "staticBatch": {"firstSubMesh": 0, "subMeshCount": 0},
+        "rendererEnabled": getattr(sr, "m_Enabled", True),
+        "materialIds": [synth_mat_id],
+        "sourceVertexCount": 4,
+        "vertexCount": 4,
+        "triangleCount": 2,
+        "submeshes": [{
+            "index": 0,
+            "triangleCount": 2,
+            "start": 0,
+            "materialId": synth_mat_id,
+        }],
+        "vertices": vertices,
+        "uvs": uvs,
+        "indices": [0, 1, 2, 0, 2, 3],
+    }
 
 
 def transform_path(
@@ -482,18 +740,26 @@ def main() -> int:
     target_asset_ids = {id(asset) for asset in env.assets if asset.name in main_asset_names}
     objects = read_objects(env)
     types = {object_key(obj): obj.type.name for obj in env.objects}
-    game_objects, transforms, transform_by_go, mesh_filters, mesh_renderers_by_go = build_indexes(env, objects)
+    game_objects, transforms, transform_by_go, mesh_filters, mesh_renderers_by_go, sprite_renderers_by_go = build_indexes(env, objects)
 
     instances = []
     skipped = []
     skipped_reasons: Counter[str] = Counter()
+    sprite_materials: dict[str, dict[str, Any]] = {}
     for go_key, (mesh_filter_key, mesh_filter) in mesh_filters.items():
         if mesh_filter_key[0] not in target_asset_ids:
             continue
+        if not is_active_in_hierarchy(go_key, game_objects, transforms, transform_by_go):
+            skipped_reasons["inactive_gameobject"] += 1
+            continue
         renderer_pair = mesh_renderers_by_go.get(go_key)
         renderer = renderer_pair[1] if renderer_pair else None
-        if args.visible_only and (renderer is None or not getattr(renderer, "m_Enabled", False)):
-            skipped_reasons["no_enabled_renderer"] += 1
+        if renderer is None:
+            skipped_reasons["no_renderer"] += 1
+            continue
+        hidden_reason = is_hidden_helper_renderer(renderer)
+        if hidden_reason is not None:
+            skipped_reasons[hidden_reason] += 1
             continue
         try:
             instances.append(
@@ -522,8 +788,46 @@ def main() -> int:
                 }
             )
 
+    sprite_count = 0
+    for go_key, (sr_key, sr) in sprite_renderers_by_go.items():
+        if sr_key[0] not in target_asset_ids:
+            continue
+        if not is_active_in_hierarchy(go_key, game_objects, transforms, transform_by_go):
+            skipped_reasons["inactive_sprite"] += 1
+            continue
+        hidden_reason = is_hidden_helper_renderer(sr)
+        if hidden_reason is not None:
+            skipped_reasons[f"sprite_{hidden_reason}"] += 1
+            continue
+        try:
+            instances.append(
+                export_sprite_instance(
+                    go_key,
+                    sr_key,
+                    sr,
+                    game_objects,
+                    transforms,
+                    transform_by_go,
+                    export_frame,
+                    sprite_materials,
+                )
+            )
+            sprite_count += 1
+        except Exception as exc:
+            reason = f"sprite_{type(exc).__name__}"
+            skipped_reasons[reason] += 1
+            skipped.append(
+                {
+                    "gameObjectId": str(go_key[1]),
+                    "path": transform_path(go_key, game_objects, transforms, transform_by_go),
+                    "meshId": "",
+                    "reason": reason,
+                    "detail": str(exc),
+                }
+            )
+
     payload = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "mapName": map_name,
         "source": {
             "bundle": rel(bundle),
@@ -533,6 +837,7 @@ def main() -> int:
         "exportFrame": describe_export_frame(export_frame),
         "stats": {
             "meshFilterCount": len([key for key in mesh_filters if key[0] in target_asset_ids]),
+            "spriteRendererCount": sprite_count,
             "meshInstanceCount": len(instances),
             "skippedCount": len(skipped),
             "skippedReasons": dict(skipped_reasons.most_common()),
@@ -548,12 +853,12 @@ def main() -> int:
     write_json(args.out_root / "index.json", build_index(args.out_root))
     print(
         f"Wrote {out_dir / 'meshes.json'} with {payload['stats']['meshInstanceCount']} readable "
-        f"mesh instances, {payload['stats']['triangleCount']} triangles, "
+        f"mesh instances ({sprite_count} sprites), {payload['stats']['triangleCount']} triangles, "
         f"{payload['stats']['skippedCount']} skipped"
     )
     print(f"Updated {args.out_root / 'index.json'}")
 
-    materials_payload = build_materials_payload(map_name, instances, objects, types, out_dir)
+    materials_payload = build_materials_payload(map_name, instances, objects, types, out_dir, sprite_materials=sprite_materials)
     write_json(out_dir / "materials.json", materials_payload)
     material_by_id = {mat["id"]: mat for mat in materials_payload.get("materials", [])}
     building_instances = [

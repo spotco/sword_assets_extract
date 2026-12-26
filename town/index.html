@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sword of Convallaria — Convallaria Town (Walk & Talk)</title>
+    <link rel="icon" href="../web_level_viewer/static_assets/favicon.png" type="image/png">
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar__left">
+        <span class="brand">⚔ Sword of Convallaria</span>
+        <nav class="nav" aria-label="Primary navigation">
+          <a class="nav-link is-active" href="/town/">Town RPG (Talk)</a>
+          <a class="nav-link" href="/demo/">Sandbox Demo</a>
+          <a class="nav-link" href="/web_character_viewer/">Characters</a>
+          <a class="nav-link" href="/web_level_viewer/">Battle Maps</a>
+        </nav>
+      </div>
+      <div class="topbar__controls">
+        <div class="lighting-pills" id="lightingPills" role="group" aria-label="Lighting preset" title="Switch lighting preset (V)">
+          <button type="button" class="light-pill" data-preset="standard">Standard</button>
+          <button type="button" class="light-pill is-active" data-preset="prettier">Prettier</button>
+          <button type="button" class="light-pill light-pill--yass" data-preset="yassified">Fully Yassified ✦</button>
+        </div>
+        <label class="ctrl-group">
+          <span>Town</span>
+          <select id="mapSelect" class="select"></select>
+        </label>
+        <label class="ctrl-group">
+          <span>Play As</span>
+          <select id="heroSelect" class="select"></select>
+        </label>
+        <button id="btnResetCam" type="button" class="top-btn" title="Reset camera (R)">Reset Cam</button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <canvas id="townCanvas"></canvas>
+
+      <!-- Floating overhead NPC speech bubbles & prompts projected from 3D world positions -->
+      <div id="bubbleLayer" class="bubble-layer" aria-hidden="true"></div>
+
+      <!-- Top-left player badge -->
+      <div class="hud-player">
+        <img id="playerPortrait" class="hud-player__portrait" alt="" hidden>
+        <div>
+          <div class="hud-player__name" id="playerName">Gloria</div>
+          <div class="hud-player__sub" id="playerSub">Convallaria Town Square</div>
+        </div>
+      </div>
+
+      <!-- Top-right parchment Town Rounds quest journal (real messagebox_bg UI!) -->
+      <aside class="quest-panel" id="questPanel">
+        <div class="quest-panel__header">
+          <img class="quest-panel__icon" src="../extracted/ui/sprites/icon_tag_story.png" alt="">
+          <span class="quest-panel__title">Convallaria Town Rounds</span>
+          <span class="quest-panel__count" id="questCount">0 / 6</span>
+        </div>
+        <img class="quest-panel__divider" src="../extracted/ui/sprites/messagebox_line.png" alt="">
+        <ul class="quest-list" id="questList"></ul>
+      </aside>
+
+      <!-- Nearby NPC talk prompt -->
+      <button id="talkPrompt" class="talk-prompt" type="button" hidden>
+        <img class="talk-prompt__icon" src="../extracted/ui/sprites/icon_chat.png" alt="">
+        <span id="talkPromptText">Talk to Maitha</span>
+        <kbd>E</kbd>
+      </button>
+
+      <!-- Controls hint (hidden during active dialogue) -->
+      <div class="hud-help" id="hudHelp">
+        <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / Arrows: Walk · <kbd>Shift</kbd>: Sprint · <strong>Click tile or NPC</strong>: Walk &amp; Talk</div>
+        <div><kbd>E</kbd> / <kbd>Space</kbd>: Talk · <kbd>Right-Drag</kbd> / <kbd>Q</kbd><kbd>E</kbd>: Orbit · <kbd>Wheel</kbd>: Zoom</div>
+      </div>
+
+      <!-- Authentic Sword of Convallaria Dialogue Overlay (real messagebox_bg + real expressive faces + real db_lang lines!) -->
+      <section id="dialogueOverlay" class="dialogue-overlay" aria-live="polite" hidden>
+        <div class="dialogue-stage">
+          <div class="dialogue-portrait-wrap">
+            <img id="dlgPortrait" class="dialogue-portrait" alt="">
+          </div>
+
+          <div class="dialogue-box">
+            <div class="dialogue-header">
+              <div>
+                <div class="dialogue-speaker" id="dlgSpeaker">Maitha</div>
+                <div class="dialogue-role" id="dlgRole">Sword of Convallaria · Defender</div>
+              </div>
+              <div class="dialogue-header__right">
+                <span class="dialogue-source" id="dlgSource" title="Extracted directly from localization/en.unity3d"></span>
+                <button id="dlgClose" type="button" class="dlg-icon-btn" title="Close dialogue (Esc)">
+                  <img src="../extracted/ui/sprites/dialogs_skip.png" alt="Close">
+                </button>
+              </div>
+            </div>
+
+            <img class="dialogue-divider" src="../extracted/ui/sprites/messagebox_line.png" alt="">
+
+            <div class="dialogue-text" id="dlgText"></div>
+
+            <div class="dialogue-choices" id="dlgChoices" hidden></div>
+
+            <div class="dialogue-footer" id="dlgFooter">
+              <span class="dialogue-hint">Click or press <kbd>Space</kbd> / <kbd>E</kbd> to continue</span>
+              <img class="dialogue-next-arrow" src="../extracted/ui/sprites/dialogs_normal_arrow.png" alt="">
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Toast notification for quest updates -->
+      <div id="toast" class="toast" hidden></div>
+
+      <div class="loading-overlay" id="loadingOverlay">
+        <div class="loading-card">
+          <div class="loading-title">Entering Convallaria Town…</div>
+          <div class="loading-sub" id="loadingSub">Loading map, animated NPCs, real UI &amp; English dialogue</div>
+        </div>
+      </div>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

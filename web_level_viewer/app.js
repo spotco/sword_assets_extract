@@ -421,13 +421,47 @@ function flipbookForMaterialRecord(matRecord) {
 }
 
 function baseColorForMaterialRecord(matRecord) {
-  const raw = matRecord?.colors?._BaseColor;
+  const raw = matRecord?.colors?._BaseColor || matRecord?.colors?._Color;
   if (!Array.isArray(raw) || raw.length < 3) return new THREE.Color(0xffffff);
   return new THREE.Color(
     THREE.MathUtils.clamp(Number(raw[0]) || 0, 0, 1),
     THREE.MathUtils.clamp(Number(raw[1]) || 0, 0, 1),
     THREE.MathUtils.clamp(Number(raw[2]) || 0, 0, 1),
   );
+}
+
+function isWaterMaterialRecord(matRecord) {
+  const name = (matRecord?.name || "").toLowerCase();
+  return name.includes("water");
+}
+
+function opacityForMaterialRecord(matRecord) {
+  const floats = matRecord?.floats || {};
+  const keywords = String(matRecord?.keywords || "");
+  const queue = Number(matRecord?.renderQueue ?? -1);
+  const flipbook = flipbookForMaterialRecord(matRecord);
+  if (flipbook) {
+    return { mode: "additive", alphaTest: 0.04, opacity: 1.0, transparent: true, depthWrite: false };
+  }
+  if (isWaterMaterialRecord(matRecord)) {
+    const col = matRecord?.colors?._Color || matRecord?.colors?._BaseColor;
+    const alpha = Array.isArray(col) && col.length >= 4 ? THREE.MathUtils.clamp(Number(col[3]) || 0.72, 0.2, 0.96) : 0.72;
+    return { mode: "water", alphaTest: 0, opacity: alpha, transparent: true, depthWrite: false };
+  }
+  const surface = Number(floats._Surface ?? 0);
+  const dstBlend = Number(floats._DstBlend ?? 0);
+  const alphaClip = Number(floats._AlphaClip ?? 0) >= 0.5 || keywords.includes("_ALPHATEST_ON") || (queue >= 2400 && queue < 2600);
+  const cutoff = Number.isFinite(Number(floats._Cutoff)) ? THREE.MathUtils.clamp(Number(floats._Cutoff), 0.05, 0.95) : 0.5;
+  const isTransparent = surface >= 0.5 || dstBlend === 10 || queue >= 2900;
+  if (isTransparent) {
+    const col = matRecord?.colors?._BaseColor || matRecord?.colors?._Color;
+    const alpha = Array.isArray(col) && col.length >= 4 ? THREE.MathUtils.clamp(Number(col[3]), 0.05, 1.0) : 1.0;
+    return { mode: "transparent", alphaTest: alphaClip ? cutoff : 0.01, opacity: alpha, transparent: true, depthWrite: false };
+  }
+  if (alphaClip || matRecord?.isSprite) {
+    return { mode: "cutout", alphaTest: cutoff, opacity: 1.0, transparent: false, depthWrite: true };
+  }
+  return { mode: "opaque", alphaTest: 0, opacity: 1.0, transparent: false, depthWrite: true };
 }
 
 function animateFlipbookTexture(texture, flipbook, now) {
@@ -445,8 +479,13 @@ function animateFlipbookTexture(texture, flipbook, now) {
 function updateAnimatedMaterials(now) {
   let changed = false;
   for (const material of state.animatedMaterials) {
-    if (!material?.map || !material.userData.flipbook) continue;
-    changed = animateFlipbookTexture(material.map, material.userData.flipbook, now) || changed;
+    if (material?.map && material.userData.flipbook) {
+      changed = animateFlipbookTexture(material.map, material.userData.flipbook, now) || changed;
+    } else if (material?.map && material.userData.waterScroll) {
+      const t = now / 1000;
+      material.map.offset.set((t * 0.05) % 1, (t * 0.035) % 1);
+      changed = true;
+    }
   }
   return changed;
 }
@@ -457,31 +496,49 @@ function hasActiveAnimatedMaterials() {
 
 function materialForMeshId(matId) {
   const matRecord = matId ? state.materialById[matId] : null;
-  if (!matRecord?._textureReady) return null;
+  if (!matRecord) return null;
+  const surfaceInfo = opacityForMaterialRecord(matRecord);
+  const hasTexPath = Boolean(matRecord.mainTexture?.path);
+  if (hasTexPath && !matRecord._textureReady) return null;
   const tex = matRecord?._texture ?? null;
-  if (!tex) return null;
+  if (hasTexPath && !tex) return null;
+  // For untextured materials (e.g. WaterSide_da, glow_3), still build a real colored material!
+  if (!hasTexPath && surfaceInfo.mode !== "water" && !matRecord.colors?._BaseColor && !matRecord.colors?._Color) {
+    return null;
+  }
   if (!state.texturedMaterialCache[matId]) {
     const flipbook = flipbookForMaterialRecord(matRecord);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1, 1);
-    tex.offset.set(0, 0);
-    if (flipbook) {
-      tex.repeat.set(1 / flipbook.columns, 1 / flipbook.rows);
-      animateFlipbookTexture(tex, flipbook, performance.now());
+    if (tex) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      const stScale = matRecord.mainTexture?.scale;
+      const stOffset = matRecord.mainTexture?.offset;
+      tex.repeat.set(stScale ? Number(stScale[0]) || 1 : 1, stScale ? Number(stScale[1]) || 1 : 1);
+      tex.offset.set(stOffset ? Number(stOffset[0]) || 0 : 0, stOffset ? Number(stOffset[1]) || 0 : 0);
+      if (flipbook) {
+        tex.repeat.set(1 / flipbook.columns, 1 / flipbook.rows);
+        animateFlipbookTexture(tex, flipbook, performance.now());
+      }
+      tex.needsUpdate = true;
     }
-    tex.needsUpdate = true;
+    const color = baseColorForMaterialRecord(matRecord);
     const material = new THREE.MeshBasicMaterial({
-      map: tex,
-      color: baseColorForMaterialRecord(matRecord),
-      transparent: true,
-      alphaTest: flipbook ? 0.04 : 0.01,
-      depthWrite: !flipbook,
+      map: tex || null,
+      color,
+      transparent: surfaceInfo.transparent,
+      opacity: surfaceInfo.opacity,
+      alphaTest: surfaceInfo.alphaTest,
+      depthWrite: surfaceInfo.depthWrite,
       side: THREE.DoubleSide,
     });
     if (flipbook) {
       material.blending = THREE.AdditiveBlending;
       material.userData.flipbook = flipbook;
+      state.animatedMaterials.push(material);
+    } else if (surfaceInfo.mode === "water" && tex) {
+      material.userData.waterScroll = true;
       state.animatedMaterials.push(material);
     }
     state.texturedMaterialCache[matId] = material;
@@ -701,11 +758,13 @@ function planarGeometryInfo(geometry, axis = new THREE.Vector3(0, 1, 0)) {
 }
 
 function isBillboardNamedInstance(instance) {
+  if (instance?.rendererType === "SpriteRenderer") return false;
   const text = `${instance?.name || ""} ${instance?.path || ""}`.toLowerCase();
   if (!text) return false;
+  if (/(?:^|[\/\s_-])(?:shadow|shad|shade)(?:$|[\/\s_-])/.test(text)) return false;
   if (text.includes("stageanimation")) return true;
-  if (/\btree\d+\b/.test(text) && !/(?:^|[\/\s_-])(?:shadow|shad)(?:$|[\/\s_-])/.test(text)) return true;
-  return /\/tree\d+ \(\d+\)\/tree\d+-shad$/.test((instance?.path || "").toLowerCase());
+  if (/\btree\d*\b/.test(text)) return true;
+  return false;
 }
 
 function billboardInfoForInstance(instance, geometry) {
@@ -756,12 +815,14 @@ function draw() {
   updateBillboardMeshes();
   for (const mesh of state.tileMeshes) {
     const walkability = mesh.userData.tile.walkability;
-    mesh.visible =
+    const vis =
       walkability === "enter" || walkability === "enter-grass"
         ? showEnter.checked
         : walkability === "noenter"
           ? showNoEnter.checked
-          : true;
+          : showEnter.checked || showNoEnter.checked;
+    mesh.visible = vis;
+    if (mesh.userData.edges) mesh.userData.edges.visible = vis;
   }
 
   if (hasActiveAnimatedMaterials()) {
@@ -831,6 +892,7 @@ function addTile(tile) {
   const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), edgeMaterial);
   edges.position.copy(mesh.position);
   edges.renderOrder = 21;
+  mesh.userData.edges = edges;
   gridGroup.add(edges);
 
   const label = makeTileLabel(tile.blockType);

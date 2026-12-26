@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sword of Convallaria — Character & Animation Viewer</title>
+    <link rel="icon" href="../web_level_viewer/static_assets/favicon.png" type="image/png">
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar__brand">
+        <span class="brand-emblem">⚔</span>
+        <span>Sword of Convallaria</span>
+      </div>
+      <nav class="topbar__nav" aria-label="Primary navigation">
+        <a class="nav-tab nav-tab--accent" href="/town/">Town RPG (Talk)</a>
+        <a class="nav-tab" href="/demo/">Sandbox Demo</a>
+        <a class="nav-tab is-active" href="/web_character_viewer/">Characters</a>
+        <a class="nav-tab" href="/web_level_viewer/">Battle Maps</a>
+      </nav>
+      <div class="topbar__stats" id="topStats">Loading roster…</div>
+    </header>
+
+    <main class="layout">
+      <aside class="sidebar">
+        <div class="sidebar__controls">
+          <input id="searchInput" class="search-input" type="search" placeholder="Search 564 characters…" autocomplete="off">
+          <div class="filter-pills" id="categoryFilters">
+            <button type="button" class="pill is-active" data-cat="all">All</button>
+            <button type="button" class="pill" data-cat="hero">Heroes</button>
+            <button type="button" class="pill" data-cat="boss">Bosses</button>
+            <button type="button" class="pill" data-cat="monster">Monsters</button>
+            <button type="button" class="pill" data-cat="unit">Units</button>
+            <button type="button" class="pill" data-cat="npc">NPCs</button>
+            <button type="button" class="pill" data-cat="animal">Animals</button>
+          </div>
+        </div>
+        <div id="charList" class="char-list"></div>
+      </aside>
+
+      <section class="stage-column">
+        <div class="stage-toolbar">
+          <div class="compass" role="group" aria-label="Facing direction">
+            <button type="button" class="dir-btn" data-dir="LB" title="Back-Left (↖)">↖ LB</button>
+            <button type="button" class="dir-btn" data-dir="RB" title="Back-Right (↗)">↗ RB</button>
+            <button type="button" class="dir-btn" data-dir="LF" title="Front-Left (↙)">↙ LF</button>
+            <button type="button" class="dir-btn is-active" data-dir="RF" title="Front-Right (↘)">↘ RF</button>
+          </div>
+
+          <div class="toolbar-group">
+            <label class="inline-label">Zoom <span id="zoomLabel">6×</span>
+              <input id="zoomRange" type="range" min="2" max="10" step="1" value="6">
+            </label>
+            <label class="inline-label">
+              <input id="showWeapon" type="checkbox" checked> Weapon
+            </label>
+            <label class="inline-label">
+              <input id="showPedestal" type="checkbox" checked> Pedestal
+            </label>
+            <label class="inline-label">
+              <input id="showPivot" type="checkbox"> Pivot
+            </label>
+            <select id="bgSelect" class="compact-select" title="Stage background">
+              <option value="dark">Slate</option>
+              <option value="parchment">Parchment</option>
+              <option value="checker">Checker</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="canvas-wrap" id="canvasWrap">
+          <canvas id="spriteCanvas" width="720" height="520"></canvas>
+          <div id="stageBadge" class="stage-badge">Select a character</div>
+          <div id="frameOverlay" class="frame-overlay"></div>
+        </div>
+
+        <div class="playback-bar">
+          <button id="btnPlay" type="button" class="ctrl-btn ctrl-btn--primary" title="Play / Pause (Space)">⏸ Pause</button>
+          <button id="btnPrev" type="button" class="ctrl-btn" title="Previous frame (,)">⏮</button>
+          <button id="btnNext" type="button" class="ctrl-btn" title="Next frame (.)">⏭</button>
+          <input id="timeline" class="timeline" type="range" min="0" max="1000" value="0">
+          <span id="timeLabel" class="time-label">0.00s / 0.00s</span>
+          <label class="inline-label">
+            <input id="loopCheck" type="checkbox" checked> Loop
+          </label>
+          <select id="speedSelect" class="compact-select" title="Playback speed">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2.0×</option>
+          </select>
+        </div>
+      </section>
+
+      <aside class="inspector">
+        <div class="hero-card" id="heroCard">
+          <img id="heroPortrait" class="hero-portrait" alt="" hidden>
+          <div>
+            <h1 id="heroName">Character Viewer</h1>
+            <div id="heroMeta" class="hero-meta">Select a character from the roster</div>
+          </div>
+        </div>
+
+        <div class="inspector-block">
+          <label class="block-label" for="weaponSelect">Weapon Overlay</label>
+          <select id="weaponSelect" class="full-select"></select>
+        </div>
+
+        <div class="inspector-block">
+          <div class="block-header">
+            <span class="block-label">Quick Actions</span>
+          </div>
+          <div id="quickActions" class="quick-actions"></div>
+        </div>
+
+        <div class="inspector-block inspector-block--grow">
+          <div class="block-header">
+            <span class="block-label">All Animations (<span id="actionCount">0</span>)</span>
+            <input id="actionFilter" class="mini-search" type="search" placeholder="Filter…">
+          </div>
+          <div id="actionList" class="action-list"></div>
+        </div>
+
+        <div class="inspector-block">
+          <div class="block-header">
+            <span class="block-label">Decoded Sprite Sheet</span>
+            <span id="sheetMeta" class="muted-meta">-</span>
+          </div>
+          <div class="sheet-preview-wrap">
+            <canvas id="sheetCanvas" width="260" height="180"></canvas>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <div id="extractModal" class="modal-overlay" hidden>
+      <div class="modal">
+        <div class="modal-header">
+          <h2>Extracting <code id="extractModalSlug"></code></h2>
+        </div>
+        <div id="extractLog" class="extract-log"></div>
+        <div class="modal-footer">
+          <span id="extractModalStatus" class="modal-status">Running…</span>
+          <button id="extractClose" type="button" class="ctrl-btn" disabled>Close</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

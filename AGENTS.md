@@ -41,28 +41,26 @@ Mesh export caveat:
   `export_mesh_json.py` resolves those through `asset_dep.unity3d`.
 - Remaining `unity default resources` misses are Unity built-ins, not normal game asset bundles.
 
-Material/texture export:
+Material/texture export & visual fixes:
 
-- `export_mesh_json.py` now writes `materials.json` and `textures/*.png` alongside `meshes.json`.
-- It reads `m_Materials` from each MeshRenderer, resolves the `Material` PPtr (including across dep bundles), and reads `m_SavedProperties.m_TexEnvs`.
-- Main diffuse texture is detected by slot name: `_MainTex`, `_BaseMap`, `_AlbedoMap`, `_DiffuseMap`.
-- Texture2D objects are decoded via UnityPy's `.image` (PIL) and saved as PNG. Already-exported PNGs are skipped on re-run.
-- The viewer applies the main texture via `THREE.MeshBasicMaterial` (unlit, preserves baked lighting) when "Textured" is checked.
+- `export_mesh_json.py` writes `materials.json` (schema v2) and `textures/*.png` alongside `meshes.json`.
+- Skips `ShadowCastingMode.ShadowsOnly` (`m_CastShadows == 3`), inactive GameObjects (`m_IsActive == False` in hierarchy), disabled renderers, and `shadowonly`/`empty` helper materials.
+- Exports active `SpriteRenderer` components (e.g. animated map trees/bushes on `stage_plain-cp-ni00301`, `stage_home-os-da00101-002`, `stage_gh-os-da00101-00`).
+- Exports URP material surface metadata (`floats`, `renderQueue`, `keywords`, `m_Scale`/`m_Offset` ST transforms) so the viewer distinguishes opaque, alpha-cutout (`_AlphaClip`/`_Cutoff`), transparent/water (`Water_*` with UV scroll), and additive flipbooks cleanly with `NearestFilter` crisp pixel art.
 
-Useful first target:
+Character & animation pipeline:
+
+- Full game inventory: `python .\scripts\inventory_game.py` -> writes `reports/game_inventory.json` and `reports/game_inventory.md` (65,759 files, 564 characters, 362 weapons, 543 battle maps, 325 scenario scenes, etc.).
+- Character/animation extractor: `python .\scripts\extract_character.py --curated` (or `--slug <slug>` / `--list`) decodes Unity Alpha8 indexed sprite sheets (`fmt=1`) through their `16xN` RGBA32 `_PaletteTex` LUTs, extracts synchronized weapon overlays (`battle/weapon/*`), portraits (`icon/character_head/*`), and decodes Unity `m_StreamedClip`/`m_DenseClip`/`m_ConstantClip` `SpriteRenderer` + `m_FlipX` + `Transform` curves into `extracted/characters/<slug>/character.json`.
+- Recommended test targets: `hknightspaladinfset01` (Gloria, 159 clips, sword overlay), `hcrimsonlavierfset01` (Rawiyah, 212 clips, 4 weapons), `hplayerlittlewitchfset01` (Beryl, 136 clips, bouncy walk offset).
+
+Web apps & verification:
 
 ```powershell
-# Full pipeline for a new map (server.py runs all 5 steps automatically via the Extract button):
-python .\level_probe\extract_battle_grid.py --bundle battle/map/stage_city-ca-da00101.unity3d
-python .\level_probe\dump_scene_layout.py --bundle battle/map/stage_city-ca-da00101.unity3d
-python .\level_probe\export_grid_json.py --map stage_city-ca-da00101
-python .\level_probe\export_mesh_json.py --map stage_city-ca-da00101
-python .\level_probe\export_level_index.py
 python .\server.py
 ```
 
-Then open:
-
-```text
-http://localhost:5173/web_level_viewer/
-```
+- Battle Map Viewer: `http://localhost:5173/web_level_viewer/`
+- Character & Animation Viewer: `http://localhost:5173/web_character_viewer/`
+- Playable Character-on-Map Demo: `http://localhost:5173/demo/`
+- Headless WebGL Playwright smoke test: `node .\tests\browser_smoke.mjs`

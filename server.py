@@ -14,14 +14,19 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-PORT = 5173
+import os
+
+PORT = int(os.environ.get("PORT", "5173"))
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "level_probe"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 from export_level_index import build_index
+from extract_character import build_character_index
 
 
 INDEX_PATH = ROOT / "extracted" / "web_levels" / "index.json"
+CHAR_INDEX_PATH = ROOT / "extracted" / "characters" / "index.json"
 VIEW_LOG_PATH = ROOT / "temp" / "web_level_viewer_debug.log"
 VIEWER_TEMPLATE_PATH = ROOT / "web_level_viewer" / "index.template.html"
 
@@ -30,6 +35,11 @@ def ensure_level_index() -> None:
     INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
     payload = build_index(INDEX_PATH.parent)
     INDEX_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def ensure_character_index() -> dict:
+    CHAR_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+    return build_character_index(CHAR_INDEX_PATH.parent)
 
 
 def render_viewer_html(level_root: str, *, api_root: str | None, static_site: bool) -> bytes:
@@ -74,6 +84,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         if parsed.path == "/extracted/web_levels/index.json":
             ensure_level_index()
+        if parsed.path == "/api/characters":
+            payload = ensure_character_index()
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path == "/api/levels":
+            ensure_level_index()
+            body = INDEX_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -83,6 +111,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/level-index":
             self._write_level_index()
+            return
+        if parsed.path == "/api/extract-character":
+            self._extract_character_sse(parsed)
             return
 
         if parsed.path != "/api/extract":
@@ -127,6 +158,40 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     self._sse("error", f"Process exited with code {proc.returncode}")
                     return
             self._sse("done", map_name)
+        except Exception as exc:
+            try:
+                self._sse("error", str(exc))
+            except Exception:
+                pass
+
+    def _extract_character_sse(self, parsed):
+        params = urllib.parse.parse_qs(parsed.query)
+        slug = (params.get("slug") or [None])[0]
+        if not slug:
+            self.send_error(400, "Missing slug parameter")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        cmd = [sys.executable, "scripts/extract_character.py", "--slug", slug]
+        try:
+            self._sse("log", "$ " + " ".join(cmd[1:]))
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                cwd=str(ROOT),
+            )
+            for line in proc.stdout:
+                self._sse("log", line.rstrip())
+            proc.wait()
+            if proc.returncode != 0:
+                self._sse("error", f"Process exited with code {proc.returncode}")
+                return
+            self._sse("done", slug)
         except Exception as exc:
             try:
                 self._sse("error", str(exc))
